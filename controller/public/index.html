@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DeployHub — your own mini-PaaS</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header>
+    <h1>DeployHub</h1>
+    <p class="tagline">Paste a public GitHub repo. We'll clone it, build a Docker image, and deploy it live.</p>
+  </header>
+
+  <main>
+    <section class="deploy-form">
+      <h2>New Deployment</h2>
+      <form id="deploy-form">
+        <input type="url" id="repo-url" placeholder="https://github.com/user/repo.git" required />
+        <input type="text" id="app-name" placeholder="Optional display name" />
+        <button type="submit">Deploy</button>
+      </form>
+    </section>
+
+    <section class="build-log-section" id="build-log-section" hidden>
+      <h2>Build Log — <span id="building-name"></span></h2>
+      <pre id="build-log"></pre>
+    </section>
+
+    <section class="deployments-section">
+      <h2>Deployments</h2>
+      <table id="deployments-table">
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Subdomain</th>
+            <th>Strategy</th>
+            <th>Status</th>
+            <th>URL</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="deployments-body"></tbody>
+      </table>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

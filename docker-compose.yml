@@ -1,0 +1,114 @@
+# DeployHub's own infrastructure — four services:
+#
+#   db                  Postgres, stores deployment metadata
+#   docker-socket-proxy  The ONLY thing that ever touches the real Docker
+#                         socket. Filters the Docker API down to just the
+#                         operations DeployHub actually needs.
+#   traefik              Reverse proxy — auto-discovers deployed app
+#                         containers via Docker labels and routes traffic
+#                         to them at /apps/<subdomain>/
+#   controller            The Node.js service that does the actual work:
+#                         clone -> detect -> build -> deploy -> monitor
+#
+# Every dynamically-deployed app container (created by the controller at
+# runtime, not listed here) joins the shared `deployhub-apps` network,
+# which is how Traefik is able to find and route to them automatically.
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=${DB_NAME:-deployhub}
+      - POSTGRES_USER=${DB_USER:-postgres}
+      - POSTGRES_PASSWORD=${DB_PASSWORD:-postgres}
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - db_data:/var/lib/postgresql/data
+    networks:
+      - deployhub-net
+
+  # SECURITY: this is the only container with access to the real
+  # /var/run/docker.sock. It exposes a deliberately restricted subset of
+  # the Docker API over plain TCP to the rest of the platform — the
+  # controller and Traefik never touch the raw socket directly.
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    restart: unless-stopped
+    environment:
+      - CONTAINERS=1   # allow listing/inspecting/stats on containers
+      - IMAGES=1       # allow listing/removing images
+      - BUILD=1        # allow building new images
+      - NETWORKS=1      # allow inspecting the shared apps network
+      - VOLUMES=1
+      - POST=1          # without this, everything above would be read-only
+      - EXEC=0          # explicitly forbid "docker exec" style access
+      - EVENTS=1        # lets Traefik notice new containers as they're created
+      - INFO=1          # Traefik's Docker provider checks this on startup
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - deployhub-net
+
+  traefik:
+    image: traefik:v3.0
+    restart: unless-stopped
+    command:
+      # Traefik's Docker-label auto-discovery turned out to be
+      # incompatible with this specific Windows/Docker Desktop setup
+      # (its Docker client library failed API-version negotiation
+      # consistently, even against a directly-mounted socket). Rather
+      # than depend on Traefik talking to Docker at all, we use its
+      # FILE provider instead: the controller writes a small config file
+      # per deployment into a shared folder, and Traefik just watches
+      # that folder for changes. No Docker API access needed for routing.
+      - "--providers.file.directory=/etc/traefik/dynamic"
+      - "--providers.file.watch=true"
+      - "--entrypoints.web.address=:80"
+      - "--api.insecure=true" # Traefik's own dashboard — fine for local/demo use only
+    ports:
+      - "80:80"     # every deployed app is reached through this one port
+      - "8080:8080" # Traefik's built-in dashboard, for watching routing live
+    volumes:
+      - traefik_dynamic:/etc/traefik/dynamic
+    networks:
+      - deployhub-net
+      - deployhub-apps
+
+  controller:
+    build: ./controller
+    restart: unless-stopped
+    environment:
+      - DB_HOST=db
+      - DB_PORT=5432
+      - DB_NAME=${DB_NAME:-deployhub}
+      - DB_USER=${DB_USER:-postgres}
+      - DB_PASSWORD=${DB_PASSWORD:-postgres}
+      - DOCKER_HOST_ADDR=docker-socket-proxy
+      - DOCKER_HOST_PORT=2375
+      - APPS_NETWORK=deployhub-apps
+      - IDLE_CHECKS_THRESHOLD=${IDLE_CHECKS_THRESHOLD:-5}
+      - REAPER_INTERVAL_MS=${REAPER_INTERVAL_MS:-60000}
+      - WORKSPACE_DIR=/app/workspace
+      - TRAEFIK_DYNAMIC_DIR=/app/traefik-dynamic
+    ports:
+      - "4000:4000" # the DeployHub dashboard itself
+    volumes:
+      - workspace_data:/app/workspace
+      - traefik_dynamic:/app/traefik-dynamic
+    networks:
+      - deployhub-net
+      - deployhub-apps
+    depends_on:
+      - db
+      - docker-socket-proxy
+
+networks:
+  deployhub-net:
+  deployhub-apps:
+    name: deployhub-apps # containers on this network can reach each other by name
+
+volumes:
+  db_data:
+  workspace_data:
+  traefik_dynamic:
